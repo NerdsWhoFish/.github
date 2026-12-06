@@ -1,0 +1,95 @@
+name: Hold human PRs
+
+"on":
+  workflow_call:
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  hold-or-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hold human PRs or release on automerge
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              return;
+            }
+
+            const login = pr.user && pr.user.login ? pr.user.login : '';
+            const isBot = (pr.user && pr.user.type === 'Bot') || login.endsWith('[bot]');
+            const labelNames = (pr.labels || []).map((label) => label.name);
+            const hasHold = labelNames.includes('hold');
+            const hasAutomerge = labelNames.includes('automerge');
+            const action = context.payload.action;
+            const labeledName = context.payload.label ? context.payload.label.name : '';
+
+            const { owner, repo } = context.repo;
+            const issue_number = pr.number;
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (err) {
+                if (err.status !== 404) {
+                  throw err;
+                }
+                try {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name,
+                    color,
+                    description,
+                  });
+                } catch (createErr) {
+                  if (createErr.status !== 422) {
+                    throw createErr;
+                  }
+                }
+              }
+            }
+
+            if (action === 'opened' || action === 'reopened' || action === 'ready_for_review') {
+              if (isBot || hasAutomerge) {
+                return;
+              }
+              await ensureLabel(
+                'hold',
+                'B60205',
+                'Blocks hive automerge until the automerge label is added.',
+              );
+              await ensureLabel(
+                'automerge',
+                '0E8A16',
+                'Allows the hive to merge once its normal gates pass.',
+              );
+              if (!hasHold) {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number,
+                  labels: ['hold'],
+                });
+              }
+              return;
+            }
+
+            if (action === 'labeled' && labeledName === 'automerge' && hasHold) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number,
+                  name: 'hold',
+                });
+              } catch (err) {
+                if (err.status !== 404) {
+                  throw err;
+                }
+              }
+            }
